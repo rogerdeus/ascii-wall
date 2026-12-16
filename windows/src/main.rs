@@ -4,6 +4,8 @@ mod arte;
 #[path = "../../motor/src/efeitos.rs"]
 mod efeitos;
 mod nucleo;
+#[allow(dead_code)]
+mod render;
 #[cfg(windows)]
 mod janela;
 
@@ -56,6 +58,8 @@ fn executar() -> Result<(), String> {
     }
     // jeito de se encaixar no fundo do Windows: auto, filho, irmao ou progman
     let modo = retirar(&mut args, "--modo").unwrap_or_else(|| "auto".into());
+    let gdi = args.iter().any(|a| a == "--gdi");
+    args.retain(|a| a != "--gdi");
     let solido = args.iter().any(|a| a == "--solido");
     args.retain(|a| a != "--solido");
     let (caminho, opcoes) = arte::Opcoes::ler(args.into_iter())?;
@@ -66,11 +70,11 @@ fn executar() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        janela::executar(cena, &modo, solido)
+        janela::executar(cena, &modo, solido, gdi)
     }
     #[cfg(not(windows))]
     {
-        let _ = (cena, modo, solido);
+        let _ = (cena, modo, solido, gdi);
         Err("este programa é para Windows. Para testar em outro sistema, use --png saida.png".into())
     }
 }

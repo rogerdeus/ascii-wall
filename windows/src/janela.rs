@@ -21,6 +21,7 @@ struct Estado {
     buf: Vec<u8>,
     w: u32,
     h: u32,
+    gpu: Option<crate::render::Gpu>,
 }
 
 thread_local! {
@@ -160,7 +161,9 @@ unsafe fn pintar(janela: HWND) {
     let hdc = BeginPaint(janela, &mut ps);
     APP.with(|a| {
         if let Some(e) = a.borrow().as_ref() {
-            blit(hdc, e);
+            if e.gpu.is_none() {
+                blit(hdc, e);
+            }
         }
     });
     EndPaint(janela, &ps);
@@ -171,6 +174,7 @@ unsafe fn quadro(janela: HWND) {
     if tela_cheia() {
         return;
     }
+    let mut gpu_ok = false;
     APP.with(|a| {
         let mut a = a.borrow_mut();
         let Some(e) = a.as_mut() else { return };
@@ -187,9 +191,16 @@ unsafe fn quadro(janela: HWND) {
             e.cena.animar();
         }
         e.cena.desenhar(&mut e.buf);
-        InvalidateRect(janela, null(), FALSE);
+        if let Some(g) = &e.gpu {
+            g.mostrar(&e.buf);
+            gpu_ok = true;
+        } else {
+            InvalidateRect(janela, null(), FALSE);
+        }
     });
-    desenhar_agora(janela);
+    if !gpu_ok {
+        desenhar_agora(janela);
+    }
 }
 
 unsafe extern "system" fn procedimento(janela: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -211,7 +222,7 @@ unsafe extern "system" fn procedimento(janela: HWND, msg: UINT, wp: WPARAM, lp: 
     }
 }
 
-pub fn executar(mut cena: Cena, modo: &str, solido: bool) -> Result<(), String> {
+pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool) -> Result<(), String> {
     unsafe {
         SetProcessDPIAware(); // pixels reais, sem ampliação do Windows
         let w = GetSystemMetrics(SM_CXSCREEN) as u32;
@@ -268,6 +279,21 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool) -> Result<(), String> 
         eprintln!("Pai da nossa janela: {}", descrever(GetParent(janela)));
         eprintln!("Modo: {modo}. Rodando; aperte Ctrl+C para sair.");
 
+        let gpu = if gdi {
+            None
+        } else {
+            match crate::render::Gpu::nova(janela as isize, w, h) {
+                Ok(g) => {
+                    eprintln!("Desenho pela placa de vídeo: {}", g.nome());
+                    Some(g)
+                }
+                Err(e) => {
+                    eprintln!("Placa de vídeo indisponível ({e}); usando o desenho antigo");
+                    None
+                }
+            }
+        };
+
         cena.preparar(w, h);
         let mut buf = vec![0u8; (w * h * 4) as usize];
         if solido {
@@ -279,10 +305,22 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool) -> Result<(), String> 
             cena.desenhar(&mut buf);
         }
         let intervalo = cena.opcoes.tempo.max(10) as UINT;
-        APP.with(|a| *a.borrow_mut() = Some(Estado { cena, buf, w, h }));
-        InvalidateRect(janela, null(), FALSE);
-        UpdateWindow(janela);
-        desenhar_agora(janela);
+        APP.with(|a| *a.borrow_mut() = Some(Estado { cena, buf, w, h, gpu }));
+        let tem_gpu = APP.with(|a| match a.borrow().as_ref() {
+            Some(e) => match &e.gpu {
+                Some(g) => {
+                    g.mostrar(&e.buf);
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        });
+        if !tem_gpu {
+            InvalidateRect(janela, null(), FALSE);
+            UpdateWindow(janela);
+            desenhar_agora(janela);
+        }
         if !solido {
             SetTimer(janela, 1, intervalo, None);
         }
