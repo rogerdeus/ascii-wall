@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+  <group name="General">
+    <entry name="vida" type="Double"><default>4</default></entry>
+    <entry name="forcaOnda" type="Double"><default>10</default></entry>
+    <entry name="chanceGlitch" type="Double"><default>0.03</default></entry>
+    <entry name="crt" type="Bool"><default>true</default></entry>
+    <entry name="duracaoRevelacao" type="Int"><default>2400</default></entry>
+  </group>
+</kcfg>

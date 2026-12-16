@@ -1,0 +1,8 @@
+motor/target/
+__pycache__/
+*.pyc
+# imagens e vídeos pessoais
+*.mp4
+*.webm
+*.mkv
+*.gif
