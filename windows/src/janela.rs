@@ -1,7 +1,7 @@
 //! Parte do Windows: cria uma janela atrás dos ícones da área de trabalho e a desenha.
 use crate::nucleo::Cena;
 use std::cell::RefCell;
-use std::ffi::c_void;
+use winapi::ctypes::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use winapi::shared::minwindef::{BOOL, FALSE, LPARAM, LRESULT, TRUE, UINT, WPARAM};
