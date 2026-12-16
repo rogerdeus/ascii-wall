@@ -56,6 +56,8 @@ fn executar() -> Result<(), String> {
     }
     // jeito de se encaixar no fundo do Windows: auto, filho, irmao ou progman
     let modo = retirar(&mut args, "--modo").unwrap_or_else(|| "auto".into());
+    let solido = args.iter().any(|a| a == "--solido");
+    args.retain(|a| a != "--solido");
     let (caminho, opcoes) = arte::Opcoes::ler(args.into_iter())?;
     let cena = Cena::nova(carregar(&caminho)?, opcoes);
 
@@ -64,11 +66,11 @@ fn executar() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        janela::executar(cena, &modo)
+        janela::executar(cena, &modo, solido)
     }
     #[cfg(not(windows))]
     {
-        let _ = (cena, modo);
+        let _ = (cena, modo, solido);
         Err("este programa é para Windows. Para testar em outro sistema, use --png saida.png".into())
     }
 }

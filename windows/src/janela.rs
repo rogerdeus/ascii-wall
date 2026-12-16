@@ -5,7 +5,7 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use winapi::shared::minwindef::{BOOL, FALSE, LPARAM, LRESULT, TRUE, UINT, WPARAM};
 use winapi::ctypes::c_void;
-use winapi::shared::windef::{HWND, RECT};
+use winapi::shared::windef::{HDC, HWND, RECT};
 use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::libloaderapi::GetModuleHandleW;
 use winapi::um::wingdi::{StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY};
@@ -120,10 +120,38 @@ unsafe fn achar_fundo(modo: &str) -> Result<(HWND, Option<HWND>), String> {
     match modo {
         "filho" if !dentro.is_null() => Ok((dentro, None)),
         "irmao" if !irmao.is_null() => Ok((irmao, None)),
+        "topo" => Ok((progman, Some(HWND_TOP))),
         "progman" => Ok((progman, Some(if defview.is_null() { HWND_BOTTOM } else { defview }))),
         "auto" if !dentro.is_null() => Ok((dentro, None)),
         "auto" if !irmao.is_null() => Ok((irmao, None)),
         _ => Err(format!("o modo \"{modo}\" não é possível neste Windows (veja a lista acima)")),
+    }
+}
+
+unsafe fn blit(hdc: HDC, e: &Estado) {
+    let mut bmi: BITMAPINFO = zeroed();
+    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = e.w as i32;
+    bmi.bmiHeader.biHeight = -(e.h as i32); // de cima para baixo
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    StretchDIBits(
+        hdc, 0, 0, e.w as i32, e.h as i32, 0, 0, e.w as i32, e.h as i32,
+        e.buf.as_ptr() as *const c_void, &bmi, DIB_RGB_COLORS, SRCCOPY,
+    );
+}
+
+/// Desenha direto na janela, sem esperar o Windows pedir (WM_PAINT).
+unsafe fn desenhar_agora(janela: HWND) {
+    let hdc = GetDC(janela);
+    if !hdc.is_null() {
+        APP.with(|a| {
+            if let Some(e) = a.borrow().as_ref() {
+                blit(hdc, e);
+            }
+        });
+        ReleaseDC(janela, hdc);
     }
 }
 
@@ -132,17 +160,7 @@ unsafe fn pintar(janela: HWND) {
     let hdc = BeginPaint(janela, &mut ps);
     APP.with(|a| {
         if let Some(e) = a.borrow().as_ref() {
-            let mut bmi: BITMAPINFO = zeroed();
-            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = e.w as i32;
-            bmi.bmiHeader.biHeight = -(e.h as i32); // de cima para baixo
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            StretchDIBits(
-                hdc, 0, 0, e.w as i32, e.h as i32, 0, 0, e.w as i32, e.h as i32,
-                e.buf.as_ptr() as *const c_void, &bmi, DIB_RGB_COLORS, SRCCOPY,
-            );
+            blit(hdc, e);
         }
     });
     EndPaint(janela, &ps);
@@ -171,6 +189,7 @@ unsafe fn quadro(janela: HWND) {
         e.cena.desenhar(&mut e.buf);
         InvalidateRect(janela, null(), FALSE);
     });
+    desenhar_agora(janela);
 }
 
 unsafe extern "system" fn procedimento(janela: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -192,7 +211,7 @@ unsafe extern "system" fn procedimento(janela: HWND, msg: UINT, wp: WPARAM, lp: 
     }
 }
 
-pub fn executar(mut cena: Cena, modo: &str) -> Result<(), String> {
+pub fn executar(mut cena: Cena, modo: &str, solido: bool) -> Result<(), String> {
     unsafe {
         SetProcessDPIAware(); // pixels reais, sem ampliação do Windows
         let w = GetSystemMetrics(SM_CXSCREEN) as u32;
@@ -251,11 +270,30 @@ pub fn executar(mut cena: Cena, modo: &str) -> Result<(), String> {
 
         cena.preparar(w, h);
         let mut buf = vec![0u8; (w * h * 4) as usize];
-        cena.desenhar(&mut buf);
+        if solido {
+            // teste: tela toda em magenta, sem animação
+            for px in buf.chunks_exact_mut(4) {
+                px.copy_from_slice(&[255, 0, 255, 255]);
+            }
+        } else {
+            cena.desenhar(&mut buf);
+        }
         let intervalo = cena.opcoes.tempo.max(10) as UINT;
         APP.with(|a| *a.borrow_mut() = Some(Estado { cena, buf, w, h }));
         InvalidateRect(janela, null(), FALSE);
-        SetTimer(janela, 1, intervalo, None);
+        UpdateWindow(janela);
+        desenhar_agora(janela);
+        if !solido {
+            SetTimer(janela, 1, intervalo, None);
+        }
+        // mostra de novo a ordem das janelas dentro do Progman, já com a nossa
+        let mut depois: Vec<String> = Vec::new();
+        let progman = FindWindowW(largo("Progman").as_ptr(), null());
+        EnumChildWindows(progman, Some(listar_filhos), &mut depois as *mut Vec<String> as LPARAM);
+        eprintln!("Ordem depois de posicionar (de cima para baixo):");
+        for d in &depois {
+            eprintln!("  {d}");
+        }
 
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
