@@ -1,11 +1,12 @@
 //! Parte do Windows: cria uma janela atrás dos ícones da área de trabalho e a desenha.
 use crate::nucleo::Cena;
 use std::cell::RefCell;
-use winapi::ctypes::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use winapi::shared::minwindef::{BOOL, FALSE, LPARAM, LRESULT, TRUE, UINT, WPARAM};
-use winapi::shared::windef::HWND;
+use winapi::ctypes::c_void;
+use winapi::shared::windef::{HWND, RECT};
+use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::libloaderapi::GetModuleHandleW;
 use winapi::um::wingdi::{StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY};
 use winapi::um::winuser::*;
@@ -50,27 +51,79 @@ extern "system" fn procurar(janela: HWND, destino: LPARAM) -> BOOL {
     TRUE
 }
 
-/// Acha a janela que fica atrás dos ícones da área de trabalho.
-unsafe fn achar_fundo() -> Result<HWND, String> {
+unsafe fn classe(h: HWND) -> String {
+    let mut nome = [0u16; 64];
+    let n = GetClassNameW(h, nome.as_mut_ptr(), 64);
+    String::from_utf16_lossy(&nome[..n.max(0) as usize])
+}
+
+/// Texto de diagnóstico sobre uma janela.
+unsafe fn descrever(h: HWND) -> String {
+    if h.is_null() {
+        return "(nenhuma)".into();
+    }
+    let mut r: RECT = zeroed();
+    GetWindowRect(h, &mut r);
+    format!(
+        "{:?} classe={} visivel={} posicao=({},{}) tamanho={}x{}",
+        h, classe(h), IsWindowVisible(h) != 0, r.left, r.top, r.right - r.left, r.bottom - r.top
+    )
+}
+
+extern "system" fn listar_filhos(h: HWND, destino: LPARAM) -> BOOL {
+    unsafe {
+        let lista = &mut *(destino as *mut Vec<String>);
+        lista.push(descrever(h));
+    }
+    TRUE
+}
+
+extern "system" fn listar_workerw(h: HWND, destino: LPARAM) -> BOOL {
+    unsafe {
+        if classe(h) == "WorkerW" {
+            let lista = &mut *(destino as *mut Vec<String>);
+            lista.push(descrever(h));
+        }
+    }
+    TRUE
+}
+
+/// Acha onde pendurar a janela. Devolve o pai e, se preciso, a janela que ficará acima dela.
+unsafe fn achar_fundo(modo: &str) -> Result<(HWND, Option<HWND>), String> {
     let progman = FindWindowW(largo("Progman").as_ptr(), null());
     if progman.is_null() {
         return Err("não encontrei a área de trabalho (Progman)".into());
     }
     // pede ao Explorer para criar o WorkerW
     let mut r: usize = 0;
-    SendMessageTimeoutW(progman, 0x052C, 0, 0, SMTO_NORMAL, 1000, &mut r);
-    // Windows 11 mais novo: o WorkerW fica dentro do Progman
-    let dentro = FindWindowExW(progman, null_mut(), largo("WorkerW").as_ptr(), null());
-    if !dentro.is_null() {
-        return Ok(dentro);
+    SendMessageTimeoutW(progman, 0x052C, 0xD, 1, SMTO_NORMAL, 1000, &mut r);
+
+    eprintln!("Progman: {}", descrever(progman));
+    let mut filhos: Vec<String> = Vec::new();
+    EnumChildWindows(progman, Some(listar_filhos), &mut filhos as *mut Vec<String> as LPARAM);
+    eprintln!("Janelas dentro do Progman (de cima para baixo):");
+    for f in &filhos {
+        eprintln!("  {f}");
     }
-    // Windows 10 e 11 anteriores: o WorkerW é uma janela separada
-    let mut achado: HWND = null_mut();
-    EnumWindows(Some(procurar), &mut achado as *mut HWND as LPARAM);
-    if achado.is_null() {
-        Err("não encontrei onde colocar o papel de parede (WorkerW)".into())
-    } else {
-        Ok(achado)
+    let mut topo: Vec<String> = Vec::new();
+    EnumWindows(Some(listar_workerw), &mut topo as *mut Vec<String> as LPARAM);
+    eprintln!("WorkerW de nível superior:");
+    for t in &topo {
+        eprintln!("  {t}");
+    }
+
+    let dentro = FindWindowExW(progman, null_mut(), largo("WorkerW").as_ptr(), null());
+    let defview = FindWindowExW(progman, null_mut(), largo("SHELLDLL_DefView").as_ptr(), null());
+    let mut irmao: HWND = null_mut();
+    EnumWindows(Some(procurar), &mut irmao as *mut HWND as LPARAM);
+
+    match modo {
+        "filho" if !dentro.is_null() => Ok((dentro, None)),
+        "irmao" if !irmao.is_null() => Ok((irmao, None)),
+        "progman" => Ok((progman, Some(if defview.is_null() { HWND_BOTTOM } else { defview }))),
+        "auto" if !dentro.is_null() => Ok((dentro, None)),
+        "auto" if !irmao.is_null() => Ok((irmao, None)),
+        _ => Err(format!("o modo \"{modo}\" não é possível neste Windows (veja a lista acima)")),
     }
 }
 
@@ -139,12 +192,13 @@ unsafe extern "system" fn procedimento(janela: HWND, msg: UINT, wp: WPARAM, lp: 
     }
 }
 
-pub fn executar(mut cena: Cena) -> Result<(), String> {
+pub fn executar(mut cena: Cena, modo: &str) -> Result<(), String> {
     unsafe {
         SetProcessDPIAware(); // pixels reais, sem ampliação do Windows
         let w = GetSystemMetrics(SM_CXSCREEN) as u32;
-        let h = GetSystemMetrics(SM_CYSCREEN) as u32;
-        let fundo = achar_fundo()?;
+        let h_tela = GetSystemMetrics(SM_CYSCREEN) as u32;
+        let h = h_tela;
+        let (fundo, acima) = achar_fundo(modo)?;
 
         let instancia = GetModuleHandleW(null());
         let nome = largo("AsciiWallJanela");
@@ -176,14 +230,24 @@ pub fn executar(mut cena: Cena) -> Result<(), String> {
         }
 
         // pendura a janela atrás dos ícones e a posiciona sobre o monitor principal
-        SetParent(janela, fundo);
+        let antigo = SetParent(janela, fundo);
+        eprintln!("SetParent devolveu {:?} (erro do Windows: {})", antigo, GetLastError());
         SetWindowLongPtrW(janela, GWL_STYLE, (WS_CHILD | WS_VISIBLE) as isize);
         let x = -GetSystemMetrics(SM_XVIRTUALSCREEN);
         let y = -GetSystemMetrics(SM_YVIRTUALSCREEN);
-        SetWindowPos(
-            janela, null_mut(), x, y, w as i32, h as i32,
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
-        );
+        match acima {
+            Some(h) => SetWindowPos(
+                janela, h, x, y, w as i32, h_tela as i32,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+            ),
+            None => SetWindowPos(
+                janela, null_mut(), x, y, w as i32, h_tela as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+            ),
+        };
+        eprintln!("Nossa janela: {}", descrever(janela));
+        eprintln!("Pai da nossa janela: {}", descrever(GetParent(janela)));
+        eprintln!("Modo: {modo}. Rodando; aperte Ctrl+C para sair.");
 
         cena.preparar(w, h);
         let mut buf = vec![0u8; (w * h * 4) as usize];

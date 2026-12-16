@@ -40,25 +40,35 @@ fn salvar_png(mut cena: Cena, saida: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Tira `--nome valor` da lista de argumentos e devolve o valor.
+fn retirar(args: &mut Vec<String>, nome: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == nome)?;
+    let fim = (i + 2).min(args.len());
+    args.drain(i..fim).nth(1)
+}
+
 fn executar() -> Result<(), String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let png = args.iter().position(|a| a == "--png").map(|i| {
-        let fim = (i + 2).min(args.len());
-        args.drain(i..fim).nth(1)
-    });
+    let tem_png = args.iter().any(|a| a == "--png");
+    let png = retirar(&mut args, "--png");
+    if tem_png && png.is_none() {
+        return Err("--png precisa de um nome de arquivo".into());
+    }
+    // jeito de se encaixar no fundo do Windows: auto, filho, irmao ou progman
+    let modo = retirar(&mut args, "--modo").unwrap_or_else(|| "auto".into());
     let (caminho, opcoes) = arte::Opcoes::ler(args.into_iter())?;
     let cena = Cena::nova(carregar(&caminho)?, opcoes);
 
     if let Some(saida) = png {
-        return salvar_png(cena, &saida.ok_or("--png precisa de um nome de arquivo")?);
+        return salvar_png(cena, &saida);
     }
     #[cfg(windows)]
     {
-        janela::executar(cena)
+        janela::executar(cena, &modo)
     }
     #[cfg(not(windows))]
     {
-        let _ = cena;
+        let _ = (cena, modo);
         Err("este programa é para Windows. Para testar em outro sistema, use --png saida.png".into())
     }
 }
