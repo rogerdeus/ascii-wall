@@ -12,9 +12,12 @@ font8x8 = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3", features = ["winuser", "wingdi", "libloaderapi", "windef", "minwindef", "winnt", "errhandlingapi", "shellapi", "wincon", "winreg", "commdlg", "psapi", "processthreadsapi"] }
+winapi = { version = "0.3", features = ["winuser", "wingdi", "libloaderapi", "windef", "minwindef", "winnt", "errhandlingapi", "shellapi", "wincon", "winreg", "commdlg", "commctrl", "psapi", "processthreadsapi"] }
 
 [profile.release]
 opt-level = 3
 lto = true
 strip = true
+
+[build-dependencies]
+embed-manifest = "1.4"

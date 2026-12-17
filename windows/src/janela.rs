@@ -330,7 +330,9 @@ fn comando_inicio() -> String {
     let exe = std::env::current_exe().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
     let mut c = format!("\"{}\"", exe);
     if crate::config::ler().is_some() {
-        return c; // o programa lê a imagem e as opções do arquivo de configuração
+        // o programa lê a imagem e as opções do arquivo; "--silencioso" não abre a janela de configurações
+        c.push_str(" --silencioso");
+        return c;
     }
     for a in std::env::args().skip(1) {
         if a == "--debug" {
@@ -483,7 +485,7 @@ unsafe fn criar_bandeja(instancia: winapi::shared::minwindef::HINSTANCE) -> HWND
     h
 }
 
-pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bool) -> Result<(), String> {
+pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bool, abrir_config: bool) -> Result<(), String> {
     DEPURAR.store(depurar, Ordering::Relaxed);
     unsafe {
         SetProcessDPIAware(); // pixels reais, sem ampliação do Windows
@@ -620,6 +622,9 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bo
         } else if !DEPURAR.load(Ordering::Relaxed) {
             eprintln!("ASCII Wall rodando. Para sair, clique com o botão direito no ícone da bandeja.");
             FreeConsole(); // fecha a janela preta; o papel de parede continua
+        }
+        if abrir_config {
+            crate::configuracao::abrir(instancia);
         }
 
         crate::config::anotar("papel de parede: entrando no laço");

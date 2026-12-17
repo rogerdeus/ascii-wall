@@ -65,12 +65,18 @@ fn executar() -> Result<(), String> {
     args.retain(|a| a != "--gdi");
     let depurar = args.iter().any(|a| a == "--debug");
     args.retain(|a| a != "--debug");
+    let silencioso = args.iter().any(|a| a == "--silencioso");
+    args.retain(|a| a != "--silencioso");
+    let mut abrir_config = false;
     let solido = args.iter().any(|a| a == "--solido");
     args.retain(|a| a != "--solido");
     if args.is_empty() {
         // sem argumentos: usa a configuração salva, ou abre a janela de configurações
         match config::ler() {
-            Some(c) => args = c.para_args(),
+            Some(c) => {
+                args = c.para_args();
+                abrir_config = !silencioso; // aberto à mão: mostra também a janela de configurações
+            }
             None => {
                 #[cfg(windows)]
                 return janela::configurar_sozinho();
@@ -85,11 +91,11 @@ fn executar() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        janela::executar(cena, &modo, solido, gdi, depurar)
+        janela::executar(cena, &modo, solido, gdi, depurar, abrir_config)
     }
     #[cfg(not(windows))]
     {
-        let _ = (cena, modo, solido, gdi, depurar);
+        let _ = (cena, modo, solido, gdi, depurar, abrir_config);
         Err("este programa é para Windows. Para testar em outro sistema, use --png saida.png".into())
     }
 }
