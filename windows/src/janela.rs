@@ -1,19 +1,35 @@
 //! Parte do Windows: cria uma janela atrás dos ícones da área de trabalho e a desenha.
 use crate::nucleo::Cena;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use winapi::shared::minwindef::{BOOL, FALSE, LPARAM, LRESULT, TRUE, UINT, WPARAM};
 use winapi::ctypes::c_void;
-use winapi::shared::windef::{HDC, HWND, RECT};
+use winapi::shared::windef::{HDC, HWND, POINT, RECT};
 use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::libloaderapi::GetModuleHandleW;
+use winapi::um::shellapi::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
+use winapi::um::wincon::FreeConsole;
 use winapi::um::wingdi::{StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY};
 use winapi::um::winuser::*;
 
 #[link(name = "shell32")]
 extern "system" {
     fn SHQueryUserNotificationState(estado: *mut i32) -> i32;
+}
+
+static DEPURAR: AtomicBool = AtomicBool::new(false);
+
+macro_rules! dep {
+    ($($t:tt)*) => { if DEPURAR.load(Ordering::Relaxed) { eprintln!($($t)*); } };
+}
+
+const MSG_BANDEJA: UINT = WM_APP + 1;
+const ID_SAIR: usize = 1;
+
+thread_local! {
+    static JANELA: Cell<isize> = Cell::new(0);
 }
 
 struct Estado {
@@ -99,18 +115,21 @@ unsafe fn achar_fundo(modo: &str) -> Result<(HWND, Option<HWND>), String> {
     let mut r: usize = 0;
     SendMessageTimeoutW(progman, 0x052C, 0xD, 1, SMTO_NORMAL, 1000, &mut r);
 
-    eprintln!("Progman: {}", descrever(progman));
+    let depurar = DEPURAR.load(Ordering::Relaxed);
     let mut filhos: Vec<String> = Vec::new();
-    EnumChildWindows(progman, Some(listar_filhos), &mut filhos as *mut Vec<String> as LPARAM);
-    eprintln!("Janelas dentro do Progman (de cima para baixo):");
-    for f in &filhos {
-        eprintln!("  {f}");
-    }
-    let mut topo: Vec<String> = Vec::new();
-    EnumWindows(Some(listar_workerw), &mut topo as *mut Vec<String> as LPARAM);
-    eprintln!("WorkerW de nível superior:");
-    for t in &topo {
-        eprintln!("  {t}");
+    if depurar {
+        eprintln!("Progman: {}", descrever(progman));
+        EnumChildWindows(progman, Some(listar_filhos), &mut filhos as *mut Vec<String> as LPARAM);
+        eprintln!("Janelas dentro do Progman (de cima para baixo):");
+        for f in &filhos {
+            eprintln!("  {f}");
+        }
+        let mut topo: Vec<String> = Vec::new();
+        EnumWindows(Some(listar_workerw), &mut topo as *mut Vec<String> as LPARAM);
+        eprintln!("WorkerW de nível superior:");
+        for t in &topo {
+            eprintln!("  {t}");
+        }
     }
 
     let dentro = FindWindowExW(progman, null_mut(), largo("WorkerW").as_ptr(), null());
@@ -123,8 +142,7 @@ unsafe fn achar_fundo(modo: &str) -> Result<(HWND, Option<HWND>), String> {
         "irmao" if !irmao.is_null() => Ok((irmao, None)),
         "topo" => Ok((progman, Some(HWND_TOP))),
         "progman" => Ok((progman, Some(if defview.is_null() { HWND_BOTTOM } else { defview }))),
-        "auto" if !dentro.is_null() => Ok((dentro, None)),
-        "auto" if !irmao.is_null() => Ok((irmao, None)),
+        "auto" => Ok((progman, Some(if defview.is_null() { HWND_BOTTOM } else { defview }))),
         _ => Err(format!("o modo \"{modo}\" não é possível neste Windows (veja a lista acima)")),
     }
 }
@@ -222,7 +240,100 @@ unsafe extern "system" fn procedimento(janela: HWND, msg: UINT, wp: WPARAM, lp: 
     }
 }
 
-pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool) -> Result<(), String> {
+unsafe fn dados_bandeja(h: HWND) -> NOTIFYICONDATAW {
+    let mut d: NOTIFYICONDATAW = zeroed();
+    d.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+    d.hWnd = h;
+    d.uID = 1;
+    d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    d.uCallbackMessage = MSG_BANDEJA;
+    d.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+    for (i, c) in "ASCII Wall".encode_utf16().enumerate() {
+        d.szTip[i] = c;
+    }
+    d
+}
+
+unsafe fn menu_bandeja(h: HWND) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING, ID_SAIR, largo("Sair").as_ptr());
+    let mut p: POINT = zeroed();
+    GetCursorPos(&mut p);
+    SetForegroundWindow(h); // sem isso o menu não fecha ao clicar fora
+    let escolha = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null());
+    PostMessageW(h, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if escolha as usize == ID_SAIR {
+        DestroyWindow(h);
+    }
+}
+
+unsafe extern "system" fn procedimento_bandeja(h: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        MSG_BANDEJA => {
+            let evento = (lp as u32) & 0xFFFF;
+            if evento == WM_RBUTTONUP || evento == WM_CONTEXTMENU {
+                menu_bandeja(h);
+            }
+            0
+        }
+        WM_DESTROY => {
+            let d = dados_bandeja(h);
+            Shell_NotifyIconW(NIM_DELETE, &d as *const _ as *mut _);
+            let papel = JANELA.with(|j| j.get()) as HWND;
+            if !papel.is_null() {
+                DestroyWindow(papel); // encerra o laço de mensagens
+            }
+            0
+        }
+        _ => {
+            // o Explorer reiniciou: recoloca o ícone
+            if msg == RegisterWindowMessageW(largo("TaskbarCreated").as_ptr()) {
+                let d = dados_bandeja(h);
+                Shell_NotifyIconW(NIM_ADD, &d as *const _ as *mut _);
+                return 0;
+            }
+            DefWindowProcW(h, msg, wp, lp)
+        }
+    }
+}
+
+unsafe fn criar_bandeja(instancia: winapi::shared::minwindef::HINSTANCE) -> HWND {
+    let nome = largo("AsciiWallBandeja");
+    let classe = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(procedimento_bandeja),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: instancia,
+        hIcon: null_mut(),
+        hCursor: null_mut(),
+        hbrBackground: null_mut(),
+        lpszMenuName: null(),
+        lpszClassName: nome.as_ptr(),
+    };
+    RegisterClassW(&classe);
+    // janela só de mensagens: não aparece em lugar nenhum
+    let h = CreateWindowExW(
+        0, nome.as_ptr(), largo("ASCII Wall bandeja").as_ptr(), 0, 0, 0, 0, 0,
+        HWND_MESSAGE, null_mut(), instancia, null_mut(),
+    );
+    if h.is_null() {
+        return h;
+    }
+    let d = dados_bandeja(h);
+    if Shell_NotifyIconW(NIM_ADD, &d as *const _ as *mut _) == 0 {
+        DestroyWindow(h);
+        return null_mut();
+    }
+    h
+}
+
+pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bool) -> Result<(), String> {
+    DEPURAR.store(depurar, Ordering::Relaxed);
     unsafe {
         SetProcessDPIAware(); // pixels reais, sem ampliação do Windows
         let w = GetSystemMetrics(SM_CXSCREEN) as u32;
@@ -261,7 +372,7 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool) -> Result<(
 
         // pendura a janela atrás dos ícones e a posiciona sobre o monitor principal
         let antigo = SetParent(janela, fundo);
-        eprintln!("SetParent devolveu {:?} (erro do Windows: {})", antigo, GetLastError());
+        dep!("SetParent devolveu {:?} (erro do Windows: {})", antigo, GetLastError());
         SetWindowLongPtrW(janela, GWL_STYLE, (WS_CHILD | WS_VISIBLE) as isize);
         let x = -GetSystemMetrics(SM_XVIRTUALSCREEN);
         let y = -GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -275,20 +386,20 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool) -> Result<(
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
             ),
         };
-        eprintln!("Nossa janela: {}", descrever(janela));
-        eprintln!("Pai da nossa janela: {}", descrever(GetParent(janela)));
-        eprintln!("Modo: {modo}. Rodando; aperte Ctrl+C para sair.");
+        dep!("Nossa janela: {}", descrever(janela));
+        dep!("Pai da nossa janela: {}", descrever(GetParent(janela)));
+        dep!("Modo: {modo}.");
 
         let gpu = if gdi {
             None
         } else {
             match crate::render::Gpu::nova(janela as isize, w, h) {
                 Ok(g) => {
-                    eprintln!("Desenho pela placa de vídeo: {}", g.nome());
+                    dep!("Desenho pela placa de vídeo: {}", g.nome());
                     Some(g)
                 }
                 Err(e) => {
-                    eprintln!("Placa de vídeo indisponível ({e}); usando o desenho antigo");
+                    dep!("Placa de vídeo indisponível ({e}); usando o desenho antigo");
                     None
                 }
             }
@@ -325,12 +436,24 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool) -> Result<(
             SetTimer(janela, 1, intervalo, None);
         }
         // mostra de novo a ordem das janelas dentro do Progman, já com a nossa
-        let mut depois: Vec<String> = Vec::new();
-        let progman = FindWindowW(largo("Progman").as_ptr(), null());
-        EnumChildWindows(progman, Some(listar_filhos), &mut depois as *mut Vec<String> as LPARAM);
-        eprintln!("Ordem depois de posicionar (de cima para baixo):");
-        for d in &depois {
-            eprintln!("  {d}");
+        if DEPURAR.load(Ordering::Relaxed) {
+            let mut depois: Vec<String> = Vec::new();
+            let progman = FindWindowW(largo("Progman").as_ptr(), null());
+            EnumChildWindows(progman, Some(listar_filhos), &mut depois as *mut Vec<String> as LPARAM);
+            eprintln!("Ordem depois de posicionar (de cima para baixo):");
+            for d in &depois {
+                eprintln!("  {d}");
+            }
+        }
+
+        // ícone na bandeja (janela invisível própria, para receber os cliques)
+        JANELA.with(|j| j.set(janela as isize));
+        let bandeja = criar_bandeja(instancia);
+        if bandeja.is_null() {
+            eprintln!("Aviso: não consegui criar o ícone da bandeja; use Ctrl+C para sair.");
+        } else if !DEPURAR.load(Ordering::Relaxed) {
+            eprintln!("ASCII Wall rodando. Para sair, clique com o botão direito no ícone da bandeja.");
+            FreeConsole(); // fecha a janela preta; o papel de parede continua
         }
 
         let mut msg: MSG = zeroed();

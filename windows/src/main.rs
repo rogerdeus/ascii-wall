@@ -56,10 +56,12 @@ fn executar() -> Result<(), String> {
     if tem_png && png.is_none() {
         return Err("--png precisa de um nome de arquivo".into());
     }
-    // jeito de se encaixar no fundo do Windows: auto, filho, irmao ou progman
-    let modo = retirar(&mut args, "--modo").unwrap_or_else(|| "auto".into());
+    // jeito de se encaixar no fundo do Windows: progman (padrão), filho, irmao ou topo
+    let modo = retirar(&mut args, "--modo").unwrap_or_else(|| "progman".into());
     let gdi = args.iter().any(|a| a == "--gdi");
     args.retain(|a| a != "--gdi");
+    let depurar = args.iter().any(|a| a == "--debug");
+    args.retain(|a| a != "--debug");
     let solido = args.iter().any(|a| a == "--solido");
     args.retain(|a| a != "--solido");
     let (caminho, opcoes) = arte::Opcoes::ler(args.into_iter())?;
@@ -70,11 +72,11 @@ fn executar() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        janela::executar(cena, &modo, solido, gdi)
+        janela::executar(cena, &modo, solido, gdi, depurar)
     }
     #[cfg(not(windows))]
     {
-        let _ = (cena, modo, solido, gdi);
+        let _ = (cena, modo, solido, gdi, depurar);
         Err("este programa é para Windows. Para testar em outro sistema, use --png saida.png".into())
     }
 }
