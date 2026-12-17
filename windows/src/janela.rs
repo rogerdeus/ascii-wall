@@ -54,7 +54,16 @@ fn reiniciar() {
     if REINICIAR.load(Ordering::Relaxed) {
         if let Ok(exe) = std::env::current_exe() {
             // 0x08000000 = sem janela de console
-            let _ = std::process::Command::new(exe).creation_flags(0x0800_0000).spawn();
+            use std::process::Stdio;
+            let r = std::process::Command::new(exe)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .spawn();
+            if let Err(e) = r {
+                crate::config::registrar_erro(&format!("não consegui reabrir o programa: {e}"));
+            }
         }
     }
 }

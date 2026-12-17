@@ -97,6 +97,7 @@ fn executar() -> Result<(), String> {
 fn main() {
     if let Err(e) = executar() {
         eprintln!("Erro: {e}");
+        config::registrar_erro(&e);
         std::process::exit(1);
     }
 }

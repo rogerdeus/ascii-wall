@@ -25,6 +25,14 @@ pub fn caminho() -> Option<PathBuf> {
     Some(base.join("AsciiWall").join("config.txt"))
 }
 
+/// Anota um erro em erro.txt (ao lado da configuração), para ver o que houve quando não há console.
+pub fn registrar_erro(texto: &str) {
+    if let Some(p) = caminho().and_then(|p| p.parent().map(|d| d.join("erro.txt"))) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, format!("{texto}\n"));
+    }
+}
+
 /// Lê a configuração salva. `None` se não existe ou não tem imagem.
 pub fn ler() -> Option<Config> {
     let texto = std::fs::read_to_string(caminho()?).ok()?;
