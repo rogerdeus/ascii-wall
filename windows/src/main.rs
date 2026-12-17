@@ -95,9 +95,15 @@ fn executar() -> Result<(), String> {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        config::registrar_erro(&format!("pane: {info}"));
+        config::anotar(&format!("pane: {info}"));
+    }));
+    config::anotar("iniciou");
     if let Err(e) = executar() {
         eprintln!("Erro: {e}");
         config::registrar_erro(&e);
+        config::anotar(&format!("terminou com erro: {e}"));
         std::process::exit(1);
     }
 }

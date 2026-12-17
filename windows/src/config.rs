@@ -33,6 +33,17 @@ pub fn registrar_erro(texto: &str) {
     }
 }
 
+/// Acrescenta uma linha em log.txt (ao lado da configuração): ajuda a achar falhas sem console.
+pub fn anotar(texto: &str) {
+    use std::io::Write;
+    if let Some(p) = caminho().and_then(|p| p.parent().map(|d| d.join("log.txt"))) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = writeln!(f, "[pid {}] {texto}", std::process::id());
+        }
+    }
+}
+
 /// Lê a configuração salva. `None` se não existe ou não tem imagem.
 pub fn ler() -> Option<Config> {
     let texto = std::fs::read_to_string(caminho()?).ok()?;

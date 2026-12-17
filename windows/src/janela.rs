@@ -55,6 +55,7 @@ fn reiniciar() {
         if let Ok(exe) = std::env::current_exe() {
             // 0x08000000 = sem janela de console
             use std::process::Stdio;
+            crate::config::anotar("reiniciando");
             let r = std::process::Command::new(exe)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -75,12 +76,14 @@ pub fn configurar_sozinho() -> Result<(), String> {
         FreeConsole();
         SetProcessDPIAware();
         crate::configuracao::abrir(GetModuleHandleW(null()));
+        crate::config::anotar("entrando no laço de mensagens");
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+    crate::config::anotar("saiu do laço de mensagens");
     reiniciar();
     Ok(())
 }
@@ -517,6 +520,7 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bo
         dep!("Nossa janela: {}", descrever(janela));
         dep!("Pai da nossa janela: {}", descrever(GetParent(janela)));
         dep!("Modo: {modo}.");
+        crate::config::anotar("janela de fundo criada");
 
         let gpu = if gdi {
             None
