@@ -11,6 +11,8 @@ use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::libloaderapi::GetModuleHandleW;
 use winapi::um::shellapi::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
 use winapi::um::wincon::FreeConsole;
+use winapi::um::processthreadsapi::GetCurrentProcess;
+use winapi::um::psapi::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use winapi::um::winnt::{KEY_READ, KEY_WRITE, REG_SZ};
 use winapi::um::winreg::{RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY_CURRENT_USER};
 use winapi::shared::minwindef::HKEY;
@@ -25,6 +27,27 @@ extern "system" {
 static DEPURAR: AtomicBool = AtomicBool::new(false);
 pub(crate) static SOZINHA: AtomicBool = AtomicBool::new(false);
 static REINICIAR: AtomicBool = AtomicBool::new(false);
+static QUADROS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Anota no log quanta RAM o programa usa agora (WS = na memória, PRIV = reservada).
+fn memoria(momento: &str) {
+    unsafe {
+        let mut c: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+        c.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        let ok = GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut c as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+            c.cb,
+        );
+        if ok != 0 {
+            crate::config::anotar(&format!(
+                "memória ({momento}): WS={} MB, PRIV={} MB",
+                c.WorkingSetSize / 1_048_576,
+                c.PrivateUsage / 1_048_576
+            ));
+        }
+    }
+}
 
 macro_rules! dep {
     ($($t:tt)*) => { if DEPURAR.load(Ordering::Relaxed) { eprintln!($($t)*); } };
@@ -258,12 +281,16 @@ unsafe fn quadro(janela: HWND) {
             if !e.cena.revelando() {
                 // revelação pronta: passa para o ritmo da animação, ou para de vez
                 KillTimer(janela, 1);
+                memoria("revelação pronta");
                 if e.cena.animado() {
                     SetTimer(janela, 1, 1000 / e.cena.opcoes.fps as UINT, None);
                 }
             }
         } else {
             e.cena.animar();
+            if QUADROS.fetch_add(1, Ordering::Relaxed) == 200 {
+                memoria("200 quadros depois");
+            }
         }
         e.cena.desenhar(&mut e.buf);
         if let Some(g) = &e.gpu {
@@ -460,6 +487,7 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bo
     DEPURAR.store(depurar, Ordering::Relaxed);
     unsafe {
         SetProcessDPIAware(); // pixels reais, sem ampliação do Windows
+        memoria("início");
         let w = GetSystemMetrics(SM_CXSCREEN) as u32;
         let h_tela = GetSystemMetrics(SM_CYSCREEN) as u32;
         let h = h_tela;
@@ -541,7 +569,9 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bo
             }
         };
 
+        memoria("placa de vídeo pronta");
         cena.preparar(w, h);
+        memoria("etapas preparadas");
         let mut buf = vec![0u8; (w * h * 4) as usize];
         if solido {
             // teste: tela toda em magenta, sem animação
