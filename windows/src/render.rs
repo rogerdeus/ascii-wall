@@ -35,6 +35,8 @@ pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     grupo: wgpu::BindGroup,
     textura: wgpu::Texture,
+    subida: wgpu::Buffer, // área fixa onde cada quadro é escrito antes de ir para a textura
+    linha: u32,           // bytes por linha na área de subida (múltiplo de 256)
     w: u32,
     h: u32,
     nome: String,
@@ -86,7 +88,7 @@ impl Gpu {
                 width: w,
                 height: h,
                 present_mode: wgpu::PresentMode::Fifo,
-                desired_maximum_frame_latency: 1,
+                desired_maximum_frame_latency: 2,
                 alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
                 view_formats: vec![],
             },
@@ -169,7 +171,15 @@ impl Gpu {
             cache: None,
         });
 
-        Ok(Gpu { surface, device, queue, pipeline, grupo, textura, w, h, nome })
+        let linha = (w * 4 + 255) / 256 * 256;
+        let subida = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: linha as u64 * h as u64,
+            usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+
+        Ok(Gpu { surface, device, queue, pipeline, grupo, textura, subida, linha, w, h, nome })
     }
 
     pub fn nome(&self) -> &str {
@@ -178,20 +188,35 @@ impl Gpu {
 
     /// Mostra um quadro: `buf` tem `w * h * 4` bytes, na ordem B, G, R, X.
     pub fn mostrar(&self, buf: &[u8]) {
-        self.queue.write_texture(
+        // espera a placa terminar de usar a área, abre para escrita e copia o quadro
+        self.subida.slice(..).map_async(wgpu::MapMode::Write, |r| {
+            let _ = r;
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        {
+            let mut vista = self.subida.slice(..).get_mapped_range_mut();
+            let (curta, longa) = ((self.w * 4) as usize, self.linha as usize);
+            for (y, origem) in buf.chunks_exact(curta).enumerate() {
+                vista[y * longa..y * longa + curta].copy_from_slice(origem);
+            }
+        }
+        self.subida.unmap();
+        let Ok(quadro) = self.surface.get_current_texture() else { return };
+        let vista = quadro.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut comandos = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        comandos.copy_buffer_to_texture(
+            wgpu::ImageCopyBuffer {
+                buffer: &self.subida,
+                layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(self.linha), rows_per_image: Some(self.h) },
+            },
             wgpu::ImageCopyTexture {
                 texture: &self.textura,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            buf,
-            wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(self.w * 4), rows_per_image: Some(self.h) },
             wgpu::Extent3d { width: self.w, height: self.h, depth_or_array_layers: 1 },
         );
-        let Ok(quadro) = self.surface.get_current_texture() else { return };
-        let vista = quadro.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut comandos = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let mut passo = comandos.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -210,7 +235,5 @@ impl Gpu {
         }
         self.queue.submit(std::iter::once(comandos.finish()));
         quadro.present();
-        // libera já os envios terminados (senão os quadros de 8 MB se acumulam na memória)
-        self.device.poll(wgpu::Maintain::Poll);
     }
 }
