@@ -3,6 +3,9 @@
 mod arte;
 #[path = "../../motor/src/efeitos.rs"]
 mod efeitos;
+mod config;
+#[cfg(windows)]
+mod configuracao;
 mod nucleo;
 #[allow(dead_code)]
 mod render;
@@ -64,6 +67,16 @@ fn executar() -> Result<(), String> {
     args.retain(|a| a != "--debug");
     let solido = args.iter().any(|a| a == "--solido");
     args.retain(|a| a != "--solido");
+    if args.is_empty() {
+        // sem argumentos: usa a configuração salva, ou abre a janela de configurações
+        match config::ler() {
+            Some(c) => args = c.para_args(),
+            None => {
+                #[cfg(windows)]
+                return janela::configurar_sozinho();
+            }
+        }
+    }
     let (caminho, opcoes) = arte::Opcoes::ler(args.into_iter())?;
     let cena = Cena::nova(carregar(&caminho)?, opcoes);
 

@@ -11,6 +11,9 @@ use winapi::um::errhandlingapi::GetLastError;
 use winapi::um::libloaderapi::GetModuleHandleW;
 use winapi::um::shellapi::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW};
 use winapi::um::wincon::FreeConsole;
+use winapi::um::winnt::{KEY_READ, KEY_WRITE, REG_SZ};
+use winapi::um::winreg::{RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY_CURRENT_USER};
+use winapi::shared::minwindef::HKEY;
 use winapi::um::wingdi::{StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY};
 use winapi::um::winuser::*;
 
@@ -20,6 +23,8 @@ extern "system" {
 }
 
 static DEPURAR: AtomicBool = AtomicBool::new(false);
+pub(crate) static SOZINHA: AtomicBool = AtomicBool::new(false);
+static REINICIAR: AtomicBool = AtomicBool::new(false);
 
 macro_rules! dep {
     ($($t:tt)*) => { if DEPURAR.load(Ordering::Relaxed) { eprintln!($($t)*); } };
@@ -27,9 +32,48 @@ macro_rules! dep {
 
 const MSG_BANDEJA: UINT = WM_APP + 1;
 const ID_SAIR: usize = 1;
+const ID_INICIAR: usize = 2;
+const ID_CONFIG: usize = 3;
+const CHAVE_INICIO: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const NOME_INICIO: &str = "AsciiWall";
 
 thread_local! {
     static JANELA: Cell<isize> = Cell::new(0);
+    static BANDEJA: Cell<isize> = Cell::new(0);
+}
+
+/// Fecha o programa e o abre de novo (ao aplicar as configurações, ele lê o arquivo salvo).
+pub(crate) unsafe fn pedir_reinicio(config: HWND) {
+    REINICIAR.store(true, Ordering::Relaxed);
+    let b = BANDEJA.with(|b| b.get()) as HWND;
+    DestroyWindow(if b.is_null() { config } else { b });
+}
+
+fn reiniciar() {
+    use std::os::windows::process::CommandExt;
+    if REINICIAR.load(Ordering::Relaxed) {
+        if let Ok(exe) = std::env::current_exe() {
+            // 0x08000000 = sem janela de console
+            let _ = std::process::Command::new(exe).creation_flags(0x0800_0000).spawn();
+        }
+    }
+}
+
+/// Primeira execução, sem imagem escolhida: só a janela de configurações.
+pub fn configurar_sozinho() -> Result<(), String> {
+    SOZINHA.store(true, Ordering::Relaxed);
+    unsafe {
+        FreeConsole();
+        SetProcessDPIAware();
+        crate::configuracao::abrir(GetModuleHandleW(null()));
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    reiniciar();
+    Ok(())
 }
 
 struct Estado {
@@ -44,7 +88,7 @@ thread_local! {
     static APP: RefCell<Option<Estado>> = RefCell::new(None);
 }
 
-fn largo(s: &str) -> Vec<u16> {
+pub(crate) fn largo(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
@@ -240,6 +284,60 @@ unsafe extern "system" fn procedimento(janela: HWND, msg: UINT, wp: WPARAM, lp: 
     }
 }
 
+/// Comando que o Windows vai rodar ao entrar: este programa, com os mesmos argumentos
+/// (caminhos de arquivo viram caminhos completos, pois ao iniciar a pasta atual é outra).
+fn comando_inicio() -> String {
+    let exe = std::env::current_exe().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+    let mut c = format!("\"{}\"", exe);
+    if crate::config::ler().is_some() {
+        return c; // o programa lê a imagem e as opções do arquivo de configuração
+    }
+    for a in std::env::args().skip(1) {
+        if a == "--debug" {
+            continue;
+        }
+        let mut arg = a.clone();
+        if std::path::Path::new(&a).is_file() {
+            if let Ok(completo) = std::fs::canonicalize(&a) {
+                arg = completo.to_string_lossy().trim_start_matches("\\\\?\\").to_string();
+            }
+        }
+        c.push_str(&format!(" \"{}\"", arg));
+    }
+    c
+}
+
+unsafe fn abrir_chave(acesso: u32) -> Option<HKEY> {
+    let mut chave: HKEY = null_mut();
+    let r = RegOpenKeyExW(HKEY_CURRENT_USER, largo(CHAVE_INICIO).as_ptr(), 0, acesso, &mut chave);
+    if r == 0 { Some(chave) } else { None }
+}
+
+pub(crate) unsafe fn inicio_ativo() -> bool {
+    let Some(chave) = abrir_chave(KEY_READ) else { return false };
+    let r = RegQueryValueExW(chave, largo(NOME_INICIO).as_ptr(), null_mut(), null_mut(), null_mut(), null_mut());
+    RegCloseKey(chave);
+    r == 0
+}
+
+/// Liga ou desliga o início junto com o Windows (chave "Run" do usuário, sem precisar de admin).
+pub(crate) unsafe fn definir_inicio(ligar: bool) {
+    let Some(chave) = abrir_chave(KEY_WRITE) else {
+        eprintln!("Aviso: não consegui acessar o registro do Windows.");
+        return;
+    };
+    if ligar {
+        let valor = largo(&comando_inicio());
+        RegSetValueExW(
+            chave, largo(NOME_INICIO).as_ptr(), 0, REG_SZ,
+            valor.as_ptr() as *const u8, (valor.len() * 2) as u32,
+        );
+    } else {
+        RegDeleteValueW(chave, largo(NOME_INICIO).as_ptr());
+    }
+    RegCloseKey(chave);
+}
+
 unsafe fn dados_bandeja(h: HWND) -> NOTIFYICONDATAW {
     let mut d: NOTIFYICONDATAW = zeroed();
     d.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -259,6 +357,10 @@ unsafe fn menu_bandeja(h: HWND) {
     if menu.is_null() {
         return;
     }
+    AppendMenuW(menu, MF_STRING, ID_CONFIG, largo("Configurações...").as_ptr());
+    let marca = if inicio_ativo() { MF_CHECKED } else { MF_UNCHECKED };
+    AppendMenuW(menu, MF_STRING | marca, ID_INICIAR, largo("Iniciar com o Windows").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, ID_SAIR, largo("Sair").as_ptr());
     let mut p: POINT = zeroed();
     GetCursorPos(&mut p);
@@ -266,8 +368,13 @@ unsafe fn menu_bandeja(h: HWND) {
     let escolha = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null());
     PostMessageW(h, WM_NULL, 0, 0);
     DestroyMenu(menu);
-    if escolha as usize == ID_SAIR {
-        DestroyWindow(h);
+    match escolha as usize {
+        ID_SAIR => {
+            DestroyWindow(h);
+        }
+        ID_INICIAR => definir_inicio(!inicio_ativo()),
+        ID_CONFIG => crate::configuracao::abrir(GetModuleHandleW(null())),
+        _ => {}
     }
 }
 
@@ -324,6 +431,7 @@ unsafe fn criar_bandeja(instancia: winapi::shared::minwindef::HINSTANCE) -> HWND
     if h.is_null() {
         return h;
     }
+    BANDEJA.with(|b| b.set(h as isize));
     let d = dados_bandeja(h);
     if Shell_NotifyIconW(NIM_ADD, &d as *const _ as *mut _) == 0 {
         DestroyWindow(h);
@@ -339,7 +447,18 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bo
         let w = GetSystemMetrics(SM_CXSCREEN) as u32;
         let h_tela = GetSystemMetrics(SM_CYSCREEN) as u32;
         let h = h_tela;
-        let (fundo, acima) = achar_fundo(modo)?;
+        // ao iniciar junto com o Windows, a área de trabalho pode demorar: tenta por até 30 s
+        let mut tentativa = 0;
+        let (fundo, acima) = loop {
+            match achar_fundo(modo) {
+                Ok(v) => break v,
+                Err(e) if tentativa >= 30 => return Err(e),
+                Err(_) => {
+                    tentativa += 1;
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+        };
 
         let instancia = GetModuleHandleW(null());
         let nome = largo("AsciiWallJanela");
@@ -462,5 +581,6 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bo
             DispatchMessageW(&msg);
         }
     }
+    reiniciar();
     Ok(())
 }
