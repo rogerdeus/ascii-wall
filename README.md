@@ -22,7 +22,7 @@ sudo apt install ffmpeg                             # só para vídeos
 ## Instalação
 
 ```bash
-git clone https://github.com/rogerdeus/ascii-wall.git ascii-wall && cd ascii-wall
+git clone <URL-DO-REPOSITORIO> ascii-wall && cd ascii-wall
 python3 plugin/contents/code/converter.py exemplos/exemplo.png   # opcional: já vem um exemplo
 ./instalar.sh
 systemctl --user restart plasma-plasmashell
@@ -88,6 +88,27 @@ em compositores como Sway ou Hyprland (não testado).
 ```bash
 cd motor && cargo run --release -- imagem.png
 ```
+
+## Windows (experimental)
+
+A pasta `windows/` tem uma versão nativa para Windows 10/11, escrita em Rust: um `.exe` que
+coloca a arte atrás dos ícones da área de trabalho, com revelação, troca de caracteres e CRT.
+Ela reaproveita o código de `motor/` (conversão da imagem e efeitos) e desenha pela CPU.
+
+- **Versão inicial, ainda não testada em um Windows real.** Mostra a imagem no monitor principal.
+- Pausa sozinha quando há um programa em tela cheia (jogo, vídeo, apresentação).
+- Ainda **não** tem ícone na bandeja, vários monitores, GIF/vídeo, nem janela de configurações.
+- Para fechar: `Ctrl+C` na janela do terminal que o abriu, ou `taskkill /IM ascii-wall.exe`.
+
+O `.exe` é compilado automaticamente pelo GitHub Actions (aba **Actions** → execução mais recente →
+**Artifacts** → `ascii-wall-windows`). Para usar:
+
+```powershell
+.\ascii-wall.exe C:\caminho\da\imagem.png
+```
+
+As opções são as do motor em Rust: `--celula 8`, `--tempo 45`, `--vida 4`, `--fps 20`,
+`--sem-crt`, `--onda 10`, `--glitch 3` e `--inverter`.
 
 ## Imagens e direitos autorais
 

@@ -1,0 +1,17 @@
+[package]
+name = "ascii-wall"
+version = "0.1.0"
+edition = "2021"
+description = "Papel de parede ASCII animado para Windows"
+
+[dependencies]
+font8x8 = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["winuser", "wingdi", "libloaderapi", "windef", "minwindef", "winnt"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

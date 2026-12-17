@@ -1,4 +1,5 @@
 motor/target/
+windows/target/
 __pycache__/
 *.pyc
 # imagens e vídeos pessoais
