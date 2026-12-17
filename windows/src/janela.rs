@@ -44,6 +44,7 @@ thread_local! {
 
 /// Fecha o programa e o abre de novo (ao aplicar as configurações, ele lê o arquivo salvo).
 pub(crate) unsafe fn pedir_reinicio(config: HWND) {
+    crate::config::anotar("pedido de reinício");
     REINICIAR.store(true, Ordering::Relaxed);
     let b = BANDEJA.with(|b| b.get()) as HWND;
     DestroyWindow(if b.is_null() { config } else { b });
@@ -385,7 +386,10 @@ unsafe fn menu_bandeja(h: HWND) {
             DestroyWindow(h);
         }
         ID_INICIAR => definir_inicio(!inicio_ativo()),
-        ID_CONFIG => crate::configuracao::abrir(GetModuleHandleW(null())),
+        ID_CONFIG => {
+            crate::config::anotar("abrindo configurações");
+            crate::configuracao::abrir(GetModuleHandleW(null()))
+        }
         _ => {}
     }
 }
@@ -588,12 +592,14 @@ pub fn executar(mut cena: Cena, modo: &str, solido: bool, gdi: bool, depurar: bo
             FreeConsole(); // fecha a janela preta; o papel de parede continua
         }
 
+        crate::config::anotar("papel de parede: entrando no laço");
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
+    crate::config::anotar("papel de parede: saiu do laço");
     reiniciar();
     Ok(())
 }

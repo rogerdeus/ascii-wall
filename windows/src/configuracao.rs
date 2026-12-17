@@ -99,6 +99,7 @@ unsafe fn aplicar(h: HWND) {
         aviso(h, &e);
         return;
     }
+    crate::config::anotar("configuração salva");
     definir_inicio(marcado(h, ID_INICIAR));
     pedir_reinicio(h);
 }
