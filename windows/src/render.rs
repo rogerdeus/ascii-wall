@@ -63,7 +63,10 @@ impl Gpu {
         .ok_or("nenhuma placa de vídeo compatível")?;
         let nome = adapter.get_info().name;
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+            pollster::block_on(adapter.request_device(
+                &wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() },
+                None,
+            ))
                 .map_err(|e| format!("dispositivo: {e}"))?;
 
         let caps = surface.get_capabilities(&adapter);
@@ -83,7 +86,7 @@ impl Gpu {
                 width: w,
                 height: h,
                 present_mode: wgpu::PresentMode::Fifo,
-                desired_maximum_frame_latency: 2,
+                desired_maximum_frame_latency: 1,
                 alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
                 view_formats: vec![],
             },
@@ -207,5 +210,7 @@ impl Gpu {
         }
         self.queue.submit(std::iter::once(comandos.finish()));
         quadro.present();
+        // libera já os envios terminados (senão os quadros de 8 MB se acumulam na memória)
+        self.device.poll(wgpu::Maintain::Poll);
     }
 }
